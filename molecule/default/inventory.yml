@@ -2,7 +2,7 @@
 all:
   vars:
     molecule_network: identity-test
-    molecule_subnet: 10.89.104.0/24
+    molecule_subnet: 10.89.106.0/24
   children:
     hosts_under_test:
       vars:
@@ -12,7 +12,7 @@ all:
       hosts:
         identity:
           container_name: identity-test-host
-          container_ip: 10.89.104.10
+          container_ip: 10.89.106.10
           identity_url: https://id.test
           # A test value; a real one comes from Vault.
           identity_secret: test-secret-test-secret-test-secret-0123
