@@ -15,8 +15,8 @@ services:
       - serve
       - /run/secrets/dex
     environment:
-      # The configuration as written: no $VAR expanded, and a key Dex does not know refused, so a renamed setting
-      # stops Dex rather than being ignored.
+      # The configuration as written: no $VAR expanded; and, from Dex 2.46, a key it does not know refused, so a renamed
+      # setting stops Dex rather than being ignored.
       DEX_EXPAND_ENV: "false"
       DEX_CONFIG_DISALLOW_UNKNOWN_FIELDS: "true"
     labels:

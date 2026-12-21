@@ -1,0 +1,24 @@
+# A Dex from the image the role runs, with a password and the same store, to refresh a token: Google cannot sign anyone
+# in here.
+issuer: http://127.0.0.1:5560
+storage:
+  type: sqlite3
+  config:
+    file: /var/dex/dex.db
+web:
+  http: 0.0.0.0:5560
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticPasswords:
+  - email: ada@example.com
+    username: ada
+    userID: "1"
+    # "password"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+staticClients:
+  - id: app
+    name: App
+    secret: refresh-test-secret
+    redirectURIs:
+      - http://127.0.0.1/callback

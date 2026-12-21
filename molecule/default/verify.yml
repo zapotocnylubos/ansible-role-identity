@@ -212,6 +212,56 @@
             == (verify_keys.content | from_json)['keys'] | map(attribute='kid') | list
         quiet: true
 
+    # The pinned Dex's image, on a fresh store of the same kind, refreshing a token as an app does every hour: a Dex
+    # that hangs there (2.46.0 and 2.46.1 do) would freeze every sign-in an hour after the first.
+    - name: Read the image Dex runs
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.Config.Image{{ '}}' }}' identity-dex-1
+      register: verify_image
+      changed_when: false
+
+    - name: Make its directory
+      ansible.builtin.file:
+        path: /srv/refresh-test
+        state: directory
+        mode: "0755"
+
+    - name: Write its configuration
+      ansible.builtin.copy:
+        src: refresh-dex.yml
+        dest: /srv/refresh-test/config.yml
+        mode: "0644"
+
+    - name: Start a Dex with a password from that image
+      ansible.builtin.command: >-
+        docker run --detach --name identity-test-refresh --publish 127.0.0.1:5560:5560
+        --volume /srv/refresh-test:/etc/refresh-test:ro --entrypoint dex {{ verify_image.stdout }}
+        serve /etc/refresh-test/config.yml
+      changed_when: true
+
+    - name: Wait for it
+      ansible.builtin.uri:
+        url: http://127.0.0.1:5560/.well-known/openid-configuration
+      register: verify_refresh_up
+      until: verify_refresh_up.status == 200
+      retries: 30
+      delay: 2
+
+    - name: Sign in and refresh the token
+      ansible.builtin.script: refresh.sh http://127.0.0.1:5560
+      register: verify_refresh
+      changed_when: false
+
+    - name: The refresh answers, and Dex answers after it
+      ansible.builtin.assert:
+        that:
+          - verify_refresh.stdout_lines == ['200', '200']
+        fail_msg: "Refresh, then keys: {{ verify_refresh.stdout_lines }}"
+        quiet: true
+
+    - name: Remove the Dex with a password
+      ansible.builtin.command: docker rm --force identity-test-refresh
+      changed_when: true
+
     - name: Read the issuer recorded
       ansible.builtin.slurp:
         src: /var/lib/identity/issuer
@@ -412,6 +462,33 @@
       ansible.builtin.assert:
         that:
           - (verify_issuer_back.content | from_json).issuer == 'https://id.test'
+        quiet: true
+
+    # From 1.0.0, which ran Dex 2.46.1, back to the pinned Dex on the store 2.46.1 kept.
+    - name: Run Dex 2.46.1, as 1.0.0 did
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+      vars:
+        identity_dex_version: v2.46.1
+
+    - name: Apply the pinned Dex
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+
+    - name: Read the signing keys after going back
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/keys"
+        return_content: true
+      register: verify_keys_back
+      until: verify_keys_back.status == 200
+      retries: 30
+      delay: 2
+
+    - name: The pinned Dex takes the store, with the same key, so nobody is signed out
+      ansible.builtin.assert:
+        that:
+          - (verify_keys_back.content | from_json)['keys'] | map(attribute='kid') | list
+            == (verify_keys.content | from_json)['keys'] | map(attribute='kid') | list
         quiet: true
 
     # The health check runs every 10 seconds: past three of them, Dex has stayed up through every run above.

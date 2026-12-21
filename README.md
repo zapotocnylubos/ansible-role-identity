@@ -51,7 +51,7 @@ at Google; see [Good to know](#good-to-know).
 roles:
   - name: zapotocnylubos.identity
     src: git+https://github.com/zapotocnylubos/ansible-role-identity.git
-    version: v1.0.0
+    version: v1.0.1
   - name: zapotocnylubos.compose_app
     src: git+https://github.com/zapotocnylubos/ansible-role-compose-app.git
     version: v1.0.2
@@ -215,6 +215,9 @@ monitoring_uptime_checks:
 
 - **A new Dex version,** from Renovate or a new release of the role, recreates Dex: sign-ins fail for the few seconds
   it starts, and nobody is signed out.
+- **Dex 2.46.0 and 2.46.1** hang on their store at the first token refresh, an hour after people sign in, and every
+  sign-in with them; Renovate skips them, and the tests refresh a token on the pinned Dex. Going from 2.46.1 back to
+  the pinned Dex keeps the store and signs nobody out.
 - **Going back** is pinning the previous version and applying it. A Dex release may migrate its store; if the older
   Dex refuses it, remove `/srv/identity/dex` and apply: everyone signs in again (see Good to know about Google's
   refresh tokens).
@@ -238,6 +241,9 @@ Google's discovery is real, so a sign-in goes as far as Google's door. The tests
 - rotating one app's secret by its version: the old secret refused, the new one taken, the other app's kept;
 - Dex's port on the loopback only, its user, and its store's owner;
 - a restart keeping the signing key;
+- a token refreshed as an app does every hour, and Dex answering after it, on a Dex with a password from the pinned
+  image and a store of the same kind;
+- the way back from Dex 2.46.1, the store kept with its signing key;
 - the issuer recorded, and refusals: a new issuer, an issuer with a path or without https, a short secret, no apps,
   an app without an id, an id twice, a name that is not text, a redirect without https or given as one string, a
   version of 0, a Google client without its id, no domains, domains as one string, a domain with an @ or twice, a bad

@@ -65,5 +65,5 @@ argument_specs:
         description: The port on the host's loopback where Dex answers; empty publishes nothing.
       identity_dex_version:
         type: str
-        default: v2.46.1
+        default: v2.45.1
         description: Dex's exact version.

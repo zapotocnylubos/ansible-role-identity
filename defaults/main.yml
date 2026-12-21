@@ -24,4 +24,5 @@
 # a front that reaches it over the identity network.
 identity_port: 5556
 
-identity_dex_version: v2.46.1
+# 2.46.0 and 2.46.1 hang on their SQLite store at the first token refresh; Renovate skips them.
+identity_dex_version: v2.45.1

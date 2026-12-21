@@ -48,6 +48,13 @@
   ],
   "packageRules": [
     {
+      "description": "Dex 2.46.0 and 2.46.1 hang on their SQLite store at a token refresh (the refresh reads the store inside its own transaction, on SQLite's one connection); the tests refresh a token on the pinned Dex",
+      "matchDepNames": [
+        "ghcr.io/dexidp/dex"
+      ],
+      "allowedVersions": "!/^v2\\.46\\.[01]$/"
+    },
+    {
       "description": "The tools only lint and test; batch their updates weekly",
       "matchManagers": [
         "pip_requirements",
