@@ -1,0 +1,9 @@
+---
+- name: Prepare the host
+  hosts: identity
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the docker role
+      ansible.builtin.include_role:
+        name: zapotocnylubos.docker

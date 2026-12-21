@@ -1,0 +1,197 @@
+---
+- name: Check the issuer's address
+  ansible.builtin.assert:
+    that:
+      - identity_url is defined
+      - identity_url is string
+      - identity_url is match(_identity_url_pattern)
+    fail_msg: >-
+      identity_url is the address apps send people to sign in, https://<host> in lowercase, with no path and no
+      trailing slash, such as https://id.example.com.
+    quiet: true
+
+- name: Check the secret
+  ansible.builtin.assert:
+    that:
+      - identity_secret is defined
+      - identity_secret is string
+      - identity_secret | length >= 32
+    fail_msg: identity_secret is a string of at least 32 characters, from Vault.
+    quiet: true
+
+- name: Check the clients
+  vars:
+    ids: "{{ identity_clients | map(attribute='id', default='') | list }}"
+    uris: "{{ identity_clients | map(attribute='redirect_uris', default=[]) | flatten }}"
+  ansible.builtin.assert:
+    that:
+      - identity_clients is defined
+      - identity_clients is sequence and identity_clients is not string and identity_clients is not mapping
+      - identity_clients | length > 0
+      - identity_clients | reject('mapping') | list | length == 0
+      - identity_clients | map('list') | flatten | difference(['id', 'name', 'redirect_uris', 'version']) | length == 0
+      - ids | reject('string') | list | length == 0
+      - ids | reject('match', _identity_client_id_pattern) | list | length == 0
+      - ids | unique | length == ids | length
+      - identity_clients | map(attribute='redirect_uris', default='') | reject('sequence') | list | length == 0
+      - identity_clients | map(attribute='redirect_uris', default='') | select('string') | list | length == 0
+      - identity_clients | map(attribute='redirect_uris', default=[]) | select('equalto', []) | list | length == 0
+      - uris | reject('string') | list | length == 0
+      - uris | reject('match', '^https://[^/\s]+(/\S*)?$') | list | length == 0
+      - uris | unique | length == uris | length
+      - identity_clients | map(attribute='name', default='-') | reject('string') | list | length == 0
+      - identity_clients | map(attribute='version', default=1) | reject('integer') | list | length == 0
+      - identity_clients | map(attribute='version', default=1) | select('lt', 1) | list | length == 0
+    fail_msg: >-
+      identity_clients lists the apps, at least one: each an id (lowercase letters, digits and -, unique), an optional
+      name, redirect_uris (a list of https addresses, each used once) and an optional version, a whole number from 1.
+    quiet: true
+
+- name: Check the Google client
+  ansible.builtin.assert:
+    that:
+      - identity_google is defined
+      - identity_google is mapping
+      - identity_google.keys() | difference(['client_id', 'client_secret', 'domains']) | length == 0
+      - identity_google.client_id | default('') is string
+      - identity_google.client_id | default('') | length > 0
+      - identity_google.client_secret | default('') is string
+      - identity_google.client_secret | default('') | length > 0
+      - identity_google.domains | default('') is sequence
+      - identity_google.domains | default('') is not string
+      - identity_google.domains | default([]) | length > 0
+      - identity_google.domains | reject('string') | list | length == 0
+      - identity_google.domains | reject('match', _identity_domain_pattern) | list | length == 0
+      - identity_google.domains | unique | length == identity_google.domains | length
+    fail_msg: >-
+      identity_google is the Google OAuth client: client_id, client_secret, and domains, the Workspace domains whose
+      accounts may sign in, at least one, each lowercase with no @ and given once. Without domains any Google account
+      could sign in.
+    quiet: true
+
+- name: Check the port
+  ansible.builtin.assert:
+    that:
+      - identity_port | string == '' or (identity_port | string is match('^[0-9]+$') and identity_port | int in range(1, 65536))
+    fail_msg: identity_port is a port number, or empty to publish nothing.
+    quiet: true
+
+# The issuer is in every token and in every app's record of each person: a new one would make everyone a new user
+# everywhere. It is recorded on the first run and a change refused.
+- name: Read the issuer this host was set up with
+  ansible.builtin.slurp:
+    src: "{{ _identity_state_dir }}/issuer"
+  register: identity_issuer_recorded
+  failed_when: false
+
+- name: Refuse a new issuer
+  ansible.builtin.assert:
+    that:
+      - identity_issuer_recorded.content is not defined
+        or (identity_issuer_recorded.content | b64decode | trim) == identity_url
+    fail_msg: >-
+      identity_url is {{ identity_url }}, but this host was set up with
+      {{ identity_issuer_recorded.content | default('') | b64decode | trim }}. Every app knows people by the issuer, so
+      a new one makes everyone a new user in every app. To do that on purpose, remove {{ _identity_state_dir }}/issuer
+      and apply again.
+    quiet: true
+
+# A stack of this name the role did not make is never adopted: its containers, its network or its directory. The
+# role's own is known by the marker it writes before its first deploy.
+- name: Look for the role's marker
+  ansible.builtin.stat:
+    path: "{{ _identity_state_dir }}/stack"
+  register: identity_marker
+
+- name: Look for a stack of this name made otherwise
+  ansible.builtin.shell: |
+    set -eo pipefail
+    docker ps --all --quiet --filter label=com.docker.compose.project={{ _identity_project }}
+    if docker network inspect {{ _identity_project }} >/dev/null 2>&1; then echo network {{ _identity_project }}; fi
+    if [ -e {{ _identity_dir }} ]; then echo {{ _identity_dir }}; fi
+  args:
+    executable: /bin/bash
+  register: identity_foreign
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not identity_marker.stat.exists
+
+- name: Refuse a stack the role did not make
+  ansible.builtin.assert:
+    that:
+      - identity_marker.stat.exists or identity_foreign.rc == 0
+      - identity_marker.stat.exists or identity_foreign.stdout | length == 0
+    fail_msg: >-
+      {{ ('Docker is needed: ' ~ identity_foreign.stderr) if identity_foreign.rc | default(0) != 0 else
+         ('There is already a container, network or directory of the stack ' ~ _identity_project
+          ~ ' that this role did not make. Remove it, or deploy this role on another host.') }}
+    quiet: true
+
+- name: Create the role's state directory
+  ansible.builtin.file:
+    path: "{{ _identity_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Mark the stack as the role's
+  ansible.builtin.copy:
+    content: "The identity stack in {{ _identity_dir }} is deployed by the identity role.\n"
+    dest: "{{ _identity_state_dir }}/stack"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Record the issuer
+  ansible.builtin.copy:
+    content: "{{ identity_url }}"
+    dest: "{{ _identity_state_dir }}/issuer"
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+
+# Dex's store belongs to its user from the start, also on a fresh host, where Docker would make it root's.
+- name: Create the stack's directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ _identity_dir }}"
+      owner: 0
+      mode: "0750"
+    - path: "{{ _identity_dir }}/dex"
+      owner: "{{ _identity_dex_uid }}"
+      mode: "0700"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Render Dex's configuration
+  ansible.builtin.set_fact:
+    identity_dex_config: "{{ lookup('ansible.builtin.template', 'dex.yml.j2') }}"
+  no_log: true
+
+# Resolved here: values handed to another role are evaluated there, where role_path would be its.
+- name: Render what the stack is deployed with
+  ansible.builtin.set_fact:
+    identity_stack:
+      name: "{{ _identity_project }}"
+      compose: "{{ role_path }}/templates/compose.yml.j2"
+      dir: "{{ _identity_dir }}"
+      secrets:
+        dex: "{{ identity_dex_config }}"
+      # Dex fetches Google's discovery at start, and exits until it gets it.
+      wait_timeout: 120
+  no_log: true
+
+- name: Deploy the stack
+  ansible.builtin.include_role:
+    name: zapotocnylubos.compose_app
+    tasks_from: deploy
+  vars:
+    compose_app_stack: "{{ identity_stack }}"

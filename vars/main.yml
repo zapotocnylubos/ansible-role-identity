@@ -1,0 +1,20 @@
+---
+_identity_project: identity
+_identity_dir: /srv/identity
+# What the role records: the issuer, which never changes, and the marker that the stack is its own.
+_identity_state_dir: /var/lib/identity
+# Dex's own user in its image.
+_identity_dex_uid: 1001
+
+_identity_url_pattern: '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$'
+_identity_client_id_pattern: '^[a-z][a-z0-9-]*$'
+_identity_domain_pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+
+# Each client's secret, by its id. The scheme is fixed: changing it would rotate every app's secret at once.
+_identity_client_secrets: >-
+  {%- set found = {} -%}
+  {%- for client in identity_clients -%}
+  {%-   set _ = found.update({client.id: ('client:' ~ client.id ~ ':' ~ (client.version | default(1)) ~ ':'
+                                          ~ identity_secret) | hash('sha256')}) -%}
+  {%- endfor -%}
+  {{ found }}

@@ -1,0 +1,27 @@
+---
+# Required: identity_url, the address apps send people to sign in, https://<host> with no path, such as
+# https://id.example.com. It is the issuer in every token and part of every app's record of each person, so it is
+# permanent: the role records it and refuses a change.
+
+# Required, from Vault: identity_secret, at least 32 characters. Every client's secret is derived from it, so no secret
+# is written twice; see the README for the expression a consuming app is given.
+
+# Required: identity_clients, the apps that sign people in, one entry each.
+#   - id: grafana                 # lowercase letters, digits and -, unique; part of the derived secret
+#     name: Grafana               # shown to people
+#     redirect_uris:              # exact, https
+#       - https://grafana.example.com/login/generic_oauth
+#     version: 1                  # raise it to rotate this app's secret alone; default 1
+
+# Required: identity_google, the Google OAuth client people sign in with, made once by hand (see the README), and the
+# Workspace domains whose accounts may sign in.
+#   client_id: 1234-abc.apps.googleusercontent.com
+#   client_secret: "{{ vault_identity_google_client_secret }}"
+#   domains:
+#     - example.com
+
+# The port on the host's loopback where Dex answers, for a front on this host or a check; empty publishes nothing, for
+# a front that reaches it over the identity network.
+identity_port: 5556
+
+identity_dex_version: v2.46.1

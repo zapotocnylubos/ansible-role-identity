@@ -1,0 +1,26 @@
+---
+# One run of the role with verify_refusal.vars set: it must fail, and its message must say verify_refusal.says.
+- name: Run with {{ verify_refusal.vars | list | first | default('the record hidden') }}
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+      vars:
+        identity_url: "{{ verify_refusal.vars.identity_url | default(hostvars[inventory_hostname].identity_url) }}"
+        identity_secret: "{{ verify_refusal.vars.identity_secret | default(hostvars[inventory_hostname].identity_secret) }}"
+        identity_clients: "{{ verify_refusal.vars.identity_clients | default(hostvars[inventory_hostname].identity_clients) }}"
+        identity_google: "{{ verify_refusal.vars.identity_google | default(hostvars[inventory_hostname].identity_google) }}"
+        identity_port: "{{ verify_refusal.vars.identity_port | default(5556) }}"
+
+    - name: Not refused
+      ansible.builtin.fail:
+        msg: "The role took {{ verify_refusal.vars }}; it should have refused it."
+      register: verify_not_refused
+  rescue:
+    - name: Refused, saying why
+      ansible.builtin.assert:
+        that:
+          - verify_not_refused is not defined
+          - verify_refusal.says in ansible_failed_result.msg | default('')
+        fail_msg: "Refused with: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+        quiet: true

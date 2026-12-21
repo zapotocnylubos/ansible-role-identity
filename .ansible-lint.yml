@@ -1,0 +1,9 @@
+---
+profile: production
+exclude_paths:
+  - .venv/
+  - .ansible/
+  - .github/
+kinds:
+  - yaml: "**/molecule/*/inventory.yml"
+  - tasks: "**/molecule/*/refused.yml"

@@ -1,0 +1,67 @@
+# {{ ansible_managed }}
+name: {{ _identity_project }}
+
+services:
+  # The issuer every app signs people in with; people sign in to it with Google.
+  dex:
+    image: ghcr.io/dexidp/dex:{{ identity_dex_version }}
+    restart: unless-stopped
+    # The image's own dex user.
+    user: "{{ _identity_dex_uid }}:{{ _identity_dex_uid }}"
+    # Dex itself: the image's entrypoint, a gomplate wrapper for its example configuration, is not needed.
+    entrypoint:
+      - dex
+    command:
+      - serve
+      - /run/secrets/dex
+    environment:
+      # The configuration as written: no $VAR expanded, and a key Dex does not know refused, so a renamed setting
+      # stops Dex rather than being ignored.
+      DEX_EXPAND_ENV: "false"
+      DEX_CONFIG_DISALLOW_UNKNOWN_FIELDS: "true"
+    labels:
+      # Read at start only: a change recreates Dex.
+      identity.config: "{{ identity_dex_config | hash('sha256') }}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    secrets:
+      - dex
+    volumes:
+      - ./dex:/var/dex
+    tmpfs:
+      - /tmp
+{% if identity_port | string | length > 0 %}
+    ports:
+      - 127.0.0.1:{{ identity_port }}:5556
+{% endif %}
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:5558/healthz/ready
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+secrets:
+  dex:
+    file: /etc/compose-app/{{ _identity_project }}/dex
+
+networks:
+  default:
+    name: {{ _identity_project }}

@@ -1,0 +1,59 @@
+# {{ ansible_managed }}
+# Read by Dex at start only. It holds the clients' secrets, so it is mounted as a Compose secret.
+issuer: {{ identity_url | to_json }}
+
+storage:
+  type: sqlite3
+  config:
+    file: /var/dex/dex.db
+
+web:
+  http: 0.0.0.0:5556
+
+# Health and metrics, inside the container only.
+telemetry:
+  http: 127.0.0.1:5558
+
+logger:
+  level: info
+  format: json
+
+oauth2:
+  # Only what apps signing people in use: Dex would also allow implicit, password, device code and token exchange.
+  responseTypes:
+    - code
+  grantTypes:
+    - authorization_code
+    - refresh_token
+  skipApprovalScreen: true
+
+expiry:
+  # How long a session survives without asking Dex, and so Google: the bound on a suspended person, and on how long
+  # open sessions last while identity is down.
+  idTokens: 1h
+  refreshTokens:
+    validIfNotUsedFor: 168h
+    absoluteLifetime: 720h
+
+enablePasswordDB: false
+
+connectors:
+  # Its id is part of every person's subject: never changed.
+  - type: google
+    id: google
+    name: Google
+    config:
+      clientID: {{ identity_google.client_id | to_json }}
+      clientSecret: {{ identity_google.client_secret | to_json }}
+      redirectURI: {{ (identity_url ~ '/callback') | to_json }}
+      hostedDomains: {{ identity_google.domains | to_json }}
+      # Google asks for consent once; Dex keeps the refresh token it gave then.
+      promptType: ""
+
+staticClients:
+{% for client in identity_clients %}
+  - id: {{ client.id | to_json }}
+    name: {{ client.name | default(client.id) | to_json }}
+    secret: {{ _identity_client_secrets[client.id] | to_json }}
+    redirectURIs: {{ client.redirect_uris | to_json }}
+{% endfor %}

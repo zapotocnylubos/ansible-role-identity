@@ -1,0 +1,69 @@
+---
+argument_specs:
+  main:
+    short_description: One sign-in for every app, with Google Workspace accounts, through Dex.
+    description:
+      - Dex as a Compose stack, the OpenID Connect issuer apps sign people in with. People sign in to it with their
+        Google Workspace account, of the domains listed only.
+    options:
+      identity_url:
+        type: str
+        required: true
+        description:
+          - The issuer's address, https://<host> with no path. Permanent; the role records it and refuses a change.
+      identity_secret:
+        type: str
+        required: true
+        no_log: true
+        description: At least 32 characters, from Vault. Every client's secret is derived from it.
+      identity_clients:
+        type: list
+        elements: dict
+        required: true
+        description:
+          - The apps, at least one, each an id, an optional name, redirect_uris (exact https addresses) and an optional
+            version (default 1) to rotate that app's secret alone.
+        options:
+          id:
+            type: str
+            required: true
+            description: Lowercase letters, digits and -, unique; part of the derived secret.
+          name:
+            type: str
+            description: Shown to people; the id when not given.
+          redirect_uris:
+            type: list
+            elements: str
+            required: true
+            description: The exact https addresses the app may send people back to.
+          version:
+            type: int
+            default: 1
+            description: Raised to rotate this app's secret alone.
+      identity_google:
+        type: dict
+        required: true
+        description: The Google OAuth client, and the Workspace domains whose accounts may sign in.
+        options:
+          client_id:
+            type: str
+            required: true
+            description: The client's id.
+          client_secret:
+            type: str
+            required: true
+            no_log: true
+            description: The client's secret, from Vault.
+          domains:
+            type: list
+            elements: str
+            required: true
+            description: The Workspace domains whose accounts may sign in, at least one.
+      identity_port:
+        type: raw
+        default: 5556
+        description: The port on the host's loopback where Dex answers; empty publishes nothing.
+      identity_dex_version:
+        type: str
+        default: v2.46.1
+        description: Dex's exact version.

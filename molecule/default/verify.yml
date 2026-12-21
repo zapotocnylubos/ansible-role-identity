@@ -1,0 +1,438 @@
+---
+- name: Verify
+  hosts: identity
+  become: true
+  gather_facts: false
+  vars:
+    verify_dex: http://127.0.0.1:5556
+    verify_role: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+    verify_grafana_redirect: https://grafana.test/login/generic_oauth
+    # The secrets an app is given, as the README tells to derive them.
+    verify_grafana_secret: "{{ ('client:grafana:1:' ~ identity_secret) | hash('sha256') }}"
+    verify_dashboard_secret: "{{ ('client:dashboard:2:' ~ identity_secret) | hash('sha256') }}"
+  tasks:
+    # What an app reads first.
+    - name: Read the discovery document
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/.well-known/openid-configuration"
+        return_content: true
+      register: verify_discovery
+
+    - name: It names the issuer, and only the code flow and refresh
+      vars:
+        verify_doc: "{{ verify_discovery.content | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - verify_doc.issuer == 'https://id.test'
+          - verify_doc.authorization_endpoint == 'https://id.test/auth'
+          - verify_doc.token_endpoint == 'https://id.test/token'
+          - verify_doc.jwks_uri == 'https://id.test/keys'
+          - verify_doc.userinfo_endpoint == 'https://id.test/userinfo'
+          - verify_doc.grant_types_supported | sort == ['authorization_code', 'refresh_token']
+          - verify_doc.response_types_supported == ['code']
+        fail_msg: "{{ verify_doc | to_json }}"
+        quiet: true
+
+    - name: Read the signing keys
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/keys"
+        return_content: true
+      register: verify_keys
+
+    - name: There is a signing key
+      ansible.builtin.assert:
+        that:
+          - (verify_keys.content | from_json)['keys'] | length > 0
+        quiet: true
+
+    # A person opening an app is sent to Dex with this request; with Google the only way in, Dex sends them on to it.
+    - name: Open the sign-in as an app sends a person there
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/auth?{{ verify_query | join('&') }}"
+        follow_redirects: none
+        status_code: 302
+      vars:
+        verify_query:
+          - client_id=grafana
+          - response_type=code
+          - state=s1
+          - scope={{ 'openid email profile offline_access' | urlencode }}
+          - redirect_uri={{ verify_grafana_redirect | urlencode }}
+      register: verify_auth
+
+    - name: Follow it to Google's door
+      ansible.builtin.uri:
+        url: "{{ verify_dex ~ verify_auth.location if verify_auth.location.startswith('/') else verify_auth.location }}"
+        follow_redirects: none
+        status_code: [302, 303]
+      register: verify_connector
+      when: not verify_auth.location.startswith('https://accounts.google.com/')
+
+    - name: Read where Google is asked
+      ansible.builtin.set_fact:
+        verify_google: "{{ verify_connector.location | default(verify_auth.location) }}"
+
+    - name: Google is asked for a company account, back to the issuer, without forcing consent
+      vars:
+        verify_query: "{{ verify_google | urlsplit('query') }}"
+      ansible.builtin.assert:
+        that:
+          - verify_google is match('^https://accounts\.google\.com/')
+          - "'client_id=test-client.apps.googleusercontent.com' in verify_query.split('&')"
+          - "'redirect_uri=' ~ ('https://id.test/callback' | urlencode | replace('/', '%2F')) in verify_query.split('&')"
+          - "'hd=example.com' in verify_query.split('&')"
+          - "'access_type=offline' in verify_query.split('&')"
+          - "'prompt=consent' not in verify_query.split('&')"
+        fail_msg: "Google is asked with {{ verify_google }}"
+        quiet: true
+
+    # Dex may first send the person to its connector's own page; that page refuses too. Every hop is followed while
+    # it stays on Dex, and the last must be Dex's error page, not a redirect anywhere.
+    - name: Open the sign-in for an unknown app, and with a redirect the app does not have
+      ansible.builtin.shell: |
+        set -eo pipefail
+        url='{{ verify_dex }}/auth?client_id={{ item.client }}&response_type=code&scope=openid'
+        url="$url&redirect_uri={{ item.redirect | urlencode | replace('/', '%2F') }}"
+        for hop in 1 2 3; do
+          out=$(curl --silent --output /tmp/verify-body --write-out '%{http_code} %{redirect_url}' "$url")
+          code=${out%% *}; next=${out#* }
+          case "$next" in
+            {{ verify_dex }}/*) url=$next ;;
+            *) break ;;
+          esac
+        done
+        echo "$code|$next|$(tr -d '\n' < /tmp/verify-body)"
+      args:
+        executable: /bin/bash
+      loop:
+        - {client: unknown, redirect: "{{ verify_grafana_redirect }}", says: client}
+        - {client: grafana, redirect: "https://evil.test/", says: redirect}
+      loop_control:
+        label: "{{ item.client }} to {{ item.redirect }}"
+      register: verify_refused_signins
+      changed_when: false
+
+    - name: Both refused with Dex's page, sending nobody anywhere
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split('|')[0] in ['400', '401', '403', '404']
+          - item.stdout.split('|')[1] == ''
+          - item.stdout.split('|', 2)[2] is search('(?i)' ~ item.item.says)
+        fail_msg: "{{ item.stdout }}"
+        quiet: true
+      loop: "{{ verify_refused_signins.results }}"
+      loop_control:
+        label: "{{ item.item.client }} to {{ item.item.redirect }}"
+
+    # An app trades a code for tokens with its secret: a wrong secret is refused as such, the right one gets as far as
+    # the code, which is made up here.
+    - name: Trade a made-up code with each secret
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: authorization_code
+          code: made-up
+          redirect_uri: "{{ item.redirect }}"
+        url_username: "{{ item.id }}"
+        url_password: "{{ item.secret }}"
+        force_basic_auth: true
+        status_code: [400, 401]
+        return_content: true
+      loop:
+        - {id: grafana, secret: "{{ verify_grafana_secret }}", redirect: "{{ verify_grafana_redirect }}", want: invalid_grant}
+        - {id: grafana, secret: wrong, redirect: "{{ verify_grafana_redirect }}", want: invalid_client}
+        - {id: dashboard, secret: "{{ verify_dashboard_secret }}", redirect: https://dashboard.test/callback, want: invalid_grant}
+        - id: dashboard
+          secret: "{{ ('client:dashboard:1:' ~ identity_secret) | hash('sha256') }}"
+          redirect: https://dashboard.test/callback
+          want: invalid_client
+      loop_control:
+        label: "{{ item.id }} expecting {{ item.want }}"
+      register: verify_tokens
+      no_log: true
+
+    - name: The derived secrets are the apps', and the version is part of them
+      ansible.builtin.assert:
+        that:
+          - (item.content | from_json).error == item.item.want
+        fail_msg: "{{ item.item.id }}: {{ item.content }}"
+        quiet: true
+      loop: "{{ verify_tokens.results }}"
+      loop_control:
+        label: "{{ item.item.id }} expecting {{ item.item.want }}"
+
+    - name: Read the ports Dex publishes
+      ansible.builtin.command: docker port identity-dex-1
+      register: verify_ports
+      changed_when: false
+
+    - name: Only its own port, on the loopback; health and metrics stay inside
+      ansible.builtin.assert:
+        that:
+          - verify_ports.stdout_lines == ['5556/tcp -> 127.0.0.1:5556']
+        fail_msg: "{{ verify_ports.stdout_lines }}"
+        quiet: true
+
+    - name: Read the users Dex's processes run as, and the owner of its store
+      ansible.builtin.shell: |
+        set -eo pipefail
+        docker exec identity-dex-1 sh -c 'for p in /proc/[0-9]*; do stat -c %u "$p"; done | sort -u'
+        stat -c %u /srv/identity/dex/dex.db
+      args:
+        executable: /bin/bash
+      register: verify_users
+      changed_when: false
+
+    - name: Dex runs as its own user, which owns its store
+      ansible.builtin.assert:
+        that:
+          - verify_users.stdout_lines == ['1001', '1001']
+        fail_msg: "{{ verify_users.stdout_lines }}"
+        quiet: true
+
+    - name: Restart Dex
+      ansible.builtin.command: docker restart identity-dex-1
+      changed_when: true
+
+    - name: Read the signing keys after the restart
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/keys"
+        return_content: true
+      register: verify_keys_after
+      until: verify_keys_after.status == 200
+      retries: 30
+      delay: 2
+
+    - name: The same key signs, so nobody is signed out by a restart
+      ansible.builtin.assert:
+        that:
+          - (verify_keys_after.content | from_json)['keys'] | map(attribute='kid') | list
+            == (verify_keys.content | from_json)['keys'] | map(attribute='kid') | list
+        quiet: true
+
+    - name: Read the issuer recorded
+      ansible.builtin.slurp:
+        src: /var/lib/identity/issuer
+      register: verify_recorded
+
+    - name: The issuer is recorded
+      ansible.builtin.assert:
+        that:
+          - verify_recorded.content | b64decode == 'https://id.test'
+        quiet: true
+
+    - name: Read the stack before the refusals
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.Id{{ '}}' }}' identity-dex-1
+      register: verify_before
+      changed_when: false
+
+    # Each a run with one input wrong: refused, naming the variable, before anything changes.
+    - name: A refused input
+      ansible.builtin.include_tasks: refused.yml
+      loop:
+        - vars: {identity_url: "https://other.test"}
+          says: this host was set up with https://id.test
+        - vars: {identity_url: "http://id.test"}
+          says: identity_url
+        - vars: {identity_url: "https://id.test/dex"}
+          says: identity_url
+        - vars: {identity_secret: short}
+          says: identity_secret
+        - vars: {identity_clients: []}
+          says: identity_clients
+        - vars:
+            identity_clients:
+              - {id: grafana, redirect_uris: ["https://a.test/cb"]}
+              - {id: grafana, redirect_uris: ["https://b.test/cb"]}
+          says: identity_clients
+        - vars: {identity_clients: [{redirect_uris: ["https://a.test/cb"]}]}
+          says: identity_clients
+        - vars: {identity_clients: [{id: grafana, name: 7, redirect_uris: ["https://a.test/cb"]}]}
+          says: identity_clients
+        - vars: {identity_google: {client_secret: test-refused-secret, domains: ["example.com"]}}
+          says: identity_google
+        - vars: {identity_google: {client_id: x, client_secret: test-refused-secret, domains: ["example.com", "example.com"]}}
+          says: identity_google
+        - vars: {identity_clients: [{id: grafana, redirect_uris: ["http://a.test/cb"]}]}
+          says: identity_clients
+        - vars: {identity_clients: [{id: grafana, redirect_uris: "https://a.test/cb"}]}
+          says: identity_clients
+        - vars: {identity_clients: [{id: grafana, redirect_uris: ["https://a.test/cb"], version: 0}]}
+          says: identity_clients
+        - vars: {identity_google: {client_id: x, client_secret: test-refused-secret, domains: []}}
+          says: identity_google
+        - vars: {identity_google: {client_id: x, client_secret: test-refused-secret, domains: "example.com"}}
+          says: identity_google
+        - vars: {identity_google: {client_id: x, client_secret: test-refused-secret, domains: ["user@example.com"]}}
+          says: identity_google
+        - vars: {identity_port: "99999"}
+          says: identity_port
+      loop_control:
+        loop_var: verify_refusal
+        label: "{{ verify_refusal.vars | list | first }}"
+
+    # As on a host where something else made a stack of this name: without the role's marker, the stack is not its.
+    - name: Hide the marker
+      ansible.builtin.command: mv /var/lib/identity/stack /var/lib/identity/stack.hidden
+      changed_when: true
+
+    - name: A stack the role did not make
+      ansible.builtin.include_tasks: refused.yml
+      vars:
+        verify_refusal:
+          vars: {}
+          says: that this role did not make
+
+    - name: Bring the marker back
+      ansible.builtin.command: mv /var/lib/identity/stack.hidden /var/lib/identity/stack
+      changed_when: true
+
+    - name: Read the stack after the refusals
+      ansible.builtin.command: docker inspect --format '{{ '{{' }}.Id{{ '}}' }}' identity-dex-1
+      register: verify_after
+      changed_when: false
+
+    - name: Nothing changed
+      ansible.builtin.assert:
+        that:
+          - verify_after.stdout == verify_before.stdout
+        quiet: true
+
+    # Rotating one app's secret: its version raised, the old secret refused, the new one taken, the other app's kept.
+    - name: Rotate the dashboard's secret
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+      vars:
+        identity_clients:
+          - id: grafana
+            name: Grafana
+            redirect_uris:
+              - https://grafana.test/login/generic_oauth
+          - id: dashboard
+            redirect_uris:
+              - https://dashboard.test/callback
+            version: 3
+
+    - name: Trade a made-up code with the old and new secrets
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/token"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          grant_type: authorization_code
+          code: made-up
+          redirect_uri: "{{ item.redirect }}"
+        url_username: "{{ item.id }}"
+        url_password: "{{ item.secret }}"
+        force_basic_auth: true
+        status_code: [400, 401]
+        return_content: true
+      loop:
+        - {id: dashboard, secret: "{{ verify_dashboard_secret }}", redirect: https://dashboard.test/callback, want: invalid_client}
+        - id: dashboard
+          secret: "{{ ('client:dashboard:3:' ~ identity_secret) | hash('sha256') }}"
+          redirect: https://dashboard.test/callback
+          want: invalid_grant
+        - {id: grafana, secret: "{{ verify_grafana_secret }}", redirect: "{{ verify_grafana_redirect }}", want: invalid_grant}
+      loop_control:
+        label: "{{ item.id }} expecting {{ item.want }}"
+      register: verify_rotated
+      until: verify_rotated.status in [400, 401]
+      retries: 30
+      delay: 2
+      no_log: true
+
+    - name: Only the dashboard's secret changed
+      ansible.builtin.assert:
+        that:
+          - (item.content | from_json).error == item.item.want
+        fail_msg: "{{ item.item.id }}: {{ item.content }}"
+        quiet: true
+      loop: "{{ verify_rotated.results }}"
+      loop_control:
+        label: "{{ item.item.id }} expecting {{ item.item.want }}"
+
+    - name: Put the dashboard's secret back
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+
+    # A new issuer on purpose, as the refusal says: the record removed, then applied. Published nowhere this time, so
+    # Dex is asked from inside its container.
+    - name: Remove the issuer's record
+      ansible.builtin.file:
+        path: /var/lib/identity/issuer
+        state: absent
+
+    - name: Apply a new issuer, publishing no port
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+      vars:
+        identity_url: https://id2.test
+        identity_port: ""
+
+    - name: Read the new issuer and the published ports
+      ansible.builtin.shell: |
+        set -eo pipefail
+        docker exec identity-dex-1 wget -q -O - http://127.0.0.1:5556/.well-known/openid-configuration | jq -r .issuer
+        docker port identity-dex-1 | wc -l
+        cat /var/lib/identity/issuer
+      args:
+        executable: /bin/bash
+      register: verify_new_issuer
+      changed_when: false
+
+    - name: The new issuer serves and is recorded, and nothing is published
+      ansible.builtin.assert:
+        that:
+          - verify_new_issuer.stdout_lines == ['https://id2.test', '0', 'https://id2.test']
+        fail_msg: "{{ verify_new_issuer.stdout_lines }}"
+        quiet: true
+
+    - name: Remove the new issuer's record
+      ansible.builtin.file:
+        path: /var/lib/identity/issuer
+        state: absent
+
+    - name: Apply the first issuer again
+      ansible.builtin.include_role:
+        name: "{{ verify_role }}"
+
+    - name: Read the issuer back on the loopback
+      ansible.builtin.uri:
+        url: "{{ verify_dex }}/.well-known/openid-configuration"
+        return_content: true
+      register: verify_issuer_back
+      until: verify_issuer_back.status == 200
+      retries: 30
+      delay: 2
+
+    - name: The first issuer serves again
+      ansible.builtin.assert:
+        that:
+          - (verify_issuer_back.content | from_json).issuer == 'https://id.test'
+        quiet: true
+
+    # The health check runs every 10 seconds: past three of them, Dex has stayed up through every run above.
+    - name: Wait past three health checks
+      ansible.builtin.pause:
+        seconds: 35
+
+    - name: Read Dex's state
+      ansible.builtin.command: docker inspect identity-dex-1
+      register: verify_inspect
+      changed_when: false
+
+    - name: Healthy, never restarted on its own, never killed for its memory
+      vars:
+        verify_container: "{{ (verify_inspect.stdout | from_json)[0] }}"
+      ansible.builtin.assert:
+        that:
+          - verify_container.State.Health.Status == 'healthy'
+          - verify_container.RestartCount == 0
+          - not verify_container.State.OOMKilled
+          - verify_container.State.Health.Log | length >= 3
+          - verify_container.State.Health.Log | map(attribute='ExitCode') | unique == [0]
+        fail_msg: "Dex's state: {{ verify_container.State }}, restarted {{ verify_container.RestartCount }} times."
+        quiet: true

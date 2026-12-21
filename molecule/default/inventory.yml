@@ -1,0 +1,33 @@
+---
+all:
+  vars:
+    molecule_network: identity-test
+    molecule_subnet: 10.89.104.0/24
+  children:
+    hosts_under_test:
+      vars:
+        # On the group, not on all: the implicit localhost that delegated tasks run on must stay local.
+        ansible_connection: community.docker.docker
+        ansible_host: "{{ container_name }}"
+      hosts:
+        identity:
+          container_name: identity-test-host
+          container_ip: 10.89.104.10
+          identity_url: https://id.test
+          # A test value; a real one comes from Vault.
+          identity_secret: test-secret-test-secret-test-secret-0123
+          identity_clients:
+            - id: grafana
+              name: Grafana
+              redirect_uris:
+                - https://grafana.test/login/generic_oauth
+            - id: dashboard
+              redirect_uris:
+                - https://dashboard.test/callback
+              version: 2
+          # Google's discovery is real; the client is not, so a sign-in ends at Google's door.
+          identity_google:
+            client_id: test-client.apps.googleusercontent.com
+            client_secret: test-google-secret
+            domains:
+              - example.com
